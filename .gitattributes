@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.structure binary
+*.save binary
+*.swmap binary
+*.sln text eol=crlf

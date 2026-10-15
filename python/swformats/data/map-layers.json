@@ -1,0 +1,64 @@
+{
+  "layers": [
+    {
+      "id": 1,
+      "name": "Forest grass"
+    },
+    {
+      "id": 2,
+      "name": "Grass",
+      "grass": true
+    },
+    {
+      "id": 3,
+      "name": "Sandy grass"
+    },
+    {
+      "id": 4,
+      "name": "Soil"
+    },
+    {
+      "id": 5,
+      "name": "Sand 1"
+    },
+    {
+      "id": 6,
+      "name": "Sand 2"
+    },
+    {
+      "id": 7,
+      "name": "Gravel"
+    },
+    {
+      "id": 8,
+      "name": "Stone"
+    },
+    {
+      "id": 9,
+      "name": "Cliff"
+    },
+    {
+      "id": 10,
+      "name": "Paving stone"
+    },
+    {
+      "id": 11,
+      "name": "Debris"
+    },
+    {
+      "id": 12,
+      "name": "Water"
+    },
+    {
+      "id": 13,
+      "name": "Asphalt"
+    }
+  ],
+  "defaultLayers": [
+    2,
+    4,
+    5,
+    9
+  ],
+  "edgeWallPropId": 70
+}

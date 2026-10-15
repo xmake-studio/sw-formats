@@ -1,0 +1,62 @@
+{
+  "cart.structure": {
+    "version": 10,
+    "roots": 2,
+    "blocks": 13,
+    "switchName": "Ignition",
+    "mathExpression": "(B-0.5)/8+A*(1-C)+0.5*C",
+    "jointTarget": 12,
+    "metalColor": [
+      82,
+      80,
+      82,
+      255
+    ],
+    "microcontrollerSource": "# draws a small gradient\ndata palette = [8, 9, 10, 11, 12]\nclear(0, 0, 16)\nfor x in range(width):\n    pixel(x, 0, palette[x % 5])\n"
+  },
+  "cart-world.save": {
+    "player": [
+      4.0,
+      3.0,
+      -6.0
+    ],
+    "selectedSlot": 2,
+    "weather": 2,
+    "frozen": [
+      false,
+      true
+    ],
+    "blocks": 13,
+    "buildingVersion": 10,
+    "highPrecision": true
+  },
+  "island.swmap": {
+    "id": "5357666f726d61747353616d706c6531",
+    "name": "Sample island",
+    "author": "sw-formats",
+    "version": 2,
+    "sizeMeters": 256,
+    "heightRes": 129,
+    "alphaRes": 128,
+    "layers": [
+      2,
+      4,
+      5,
+      9
+    ],
+    "objects": 8,
+    "capturePoints": 1,
+    "playerSpawns": 1,
+    "spawnCounts": [
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      1,
+      1,
+      0
+    ]
+  }
+}

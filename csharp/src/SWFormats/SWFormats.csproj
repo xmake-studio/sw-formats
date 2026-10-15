@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <RootNamespace>SWFormats</RootNamespace>
+    <AssemblyName>SWFormats</AssemblyName>
+    <Version>0.1.0</Version>
+    <Description>Read and write Sandbox World files: .structure (buildings), .save (worlds) and .swmap (custom maps). No dependencies; works in Unity.</Description>
+    <PackageTags>sandbox-world;file-format;structure;swmap;save</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591;CS1573</NoWarn>
+  </PropertyGroup>
+
+</Project>

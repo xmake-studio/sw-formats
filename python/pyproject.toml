@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swformats"
+version = "0.1.0"
+description = "Read and write Sandbox World files: .structure (buildings), .save (worlds) and .swmap (custom maps)."
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+keywords = ["sandbox world", "file format", "structure", "swmap", "save"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Topic :: Games/Entertainment",
+]
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+swformats = "swformats.__main__:main"
+
+[tool.setuptools]
+packages = ["swformats"]
+
+[tool.setuptools.package-data]
+swformats = ["data/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
