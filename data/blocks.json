@@ -137,5 +137,6 @@
   {"id": 135, "name": "Small bearing", "internalName": "SmallBearing", "kind": "part"},
   {"id": 136, "name": "Area sensor", "internalName": "Radar", "kind": "part"},
   {"id": 137, "name": "Small smoke grenade launcher", "internalName": "SmallSmokeLauncher", "kind": "part"},
-  {"id": 138, "name": "Microcontroller", "internalName": "PixelDisplay", "kind": "part", "customData": "microcontroller"}
+  {"id": 138, "name": "Microcontroller", "internalName": "PixelDisplay", "kind": "part", "customData": "microcontroller"},
+  {"id": 139, "name": "Rocket tube", "internalName": "RocketTube", "kind": "part"}
 ]

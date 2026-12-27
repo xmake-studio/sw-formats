@@ -32,6 +32,17 @@ map.Save("Flatland.swmap");
 
 Reading never instantiates types named in a file: `.save` files are parsed by a small NRBF reader (`SWFormats.Nrbf`), not by `BinaryFormatter`, so untrusted saves are safe to open.
 
+### Paint and early maps
+
+For painted blocks, `Metallic` and `Smoothness` take integer levels 0–14. Use `null` to keep a channel's default. Both fields are ignored when `Color` is absent.
+
+```csharp
+var block = new Block { Id = 0, Color = new Rgba32(220, 40, 40), Metallic = 7, Smoothness = 14 };
+
+// Convert an early map with a text GUID to the current layout.
+SwMap.ReadLegacy(System.IO.File.ReadAllBytes("Old.swmap")).Save("Converted.swmap");
+```
+
 ### Unity
 
 Copy the `.cs` files from `src/SWFormats` into your project, or build the DLL and drop it in `Assets/Plugins`. Convert at the boundary:

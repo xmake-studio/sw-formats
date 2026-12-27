@@ -4,6 +4,6 @@ from ._binary import FormatError
 from .catalog import BlockCatalog, BlockInfo, MapCatalog
 from . import nrbf, structure, save, swmap
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = ["FormatError", "BlockCatalog", "BlockInfo", "MapCatalog", "nrbf", "structure", "save", "swmap"]

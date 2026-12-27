@@ -62,6 +62,20 @@ def test_swmap_sample():
     assert swmap.read_header(sample("island.swmap")).name == e["name"]
 
 
+def test_legacy_map_import():
+    data = sample("legacy-flat.swmap")
+    with pytest.raises(FormatError):
+        swmap.read(data)
+    e = EXPECTED["legacy-flat.swmap"]
+    m = swmap.read_legacy(data)
+    assert (m.id, m.name, m.author, m.modified_ticks) == (e["id"], e["name"], e["author"], e["modifiedTicks"])
+    assert m.terrain.layer_ids == e["layers"] and len(m.objects) == e["objects"]
+    assert m.objects[0].letter == 1 and m.objects[1].kind == swmap.PLAYER_SPAWN
+    assert swmap.read(swmap.write(m)) == m
+    with pytest.raises(FormatError):
+        swmap.read_legacy(data[:-1])
+
+
 def test_samples_are_up_to_date(tmp_path):
     """samples/ must be what tools/make_samples.py writes (deterministic)."""
     import importlib.util
@@ -72,6 +86,7 @@ def test_samples_are_up_to_date(tmp_path):
     assert save.write(mod.demo_save()) == sample("cart-world.save")
     # Deflate output may differ between zlib builds; compare the decoded map instead
     assert swmap.read(swmap.write(mod.demo_map())) == swmap.read(sample("island.swmap"))
+    assert swmap.read_legacy(mod.legacy_map()) == swmap.read_legacy(sample("legacy-flat.swmap"))
 
 
 # --------------------------------------------------------------------------- structure
@@ -113,6 +128,56 @@ def test_structure_plain_roundtrip(version):
     assert out.version == version
     assert out.blocks[0].name == "sw" and out.blocks[0].wires == [1] and out.blocks[0].state == 1.0
     assert out.blocks[1].settings.custom.expression == "A+B"
+
+
+@pytest.mark.parametrize("version,hp", [(v, False) for v in range(11)] + [(v, True) for v in range(8, 11)])
+def test_paint_overrides(version, hp):
+    red = (255, 0, 0, 255)
+    s = Structure(roots=[Root()], blocks=[
+        Block(0, position=(-1, 0, 0), color=red, metallic=0, smoothness=0),
+        Block(139, position=(1, 0, 0), color=red, smoothness=14, name="Tube"),
+        Block(0, color=red, rotation=(-90, 0, 0), metallic=7),
+        Block(0, color=red, rotation=(-0.0, 0, 0)),
+        Block(0),
+    ])
+    data = s.to_bytes(version=version, high_precision=hp)
+    assert data[0] == max(1, version) | (0xC0 if hp else 0x40)
+    out = structure.read(data)
+    assert (out.version, out.high_precision) == (max(1, version), hp)
+    assert out.blocks[1].name == "Tube"
+    for a, b in zip(s.blocks, out.blocks):
+        assert (b.id, b.color, b.metallic, b.smoothness) == (a.id, a.color, a.metallic, a.smoothness)
+        assert b.position == pytest.approx(a.position, abs=0.001)
+    assert out.blocks[2].rotation[0] == pytest.approx(270, abs=0.01)
+    for b in s.blocks:
+        b.metallic = b.smoothness = None
+    plain = s.to_bytes(version=max(1, version), high_precision=hp)
+    assert plain[0] == data[0] ^ 0x40
+    assert len(data) == len(plain) + 3
+
+
+def test_paint_bytes_and_save():
+    s = Structure(roots=[Root()], blocks=[Block(0, color=(255, 0, 0, 255), metallic=7)])
+    # X offset 0 with bit 14 flipped, or a negative zero X angle in high precision.
+    assert s.to_bytes()[-17:] == bytes.fromhex("00 40 0000 0000 0000 0000 0000 00 34 1f00 7f")
+    hp = s.to_bytes(high_precision=True)
+    assert hp[0] == 0xCA and hp[-17:] == bytes.fromhex("00000080 00000000 00000000 00 34 1f00 7f")
+    world = save.read(save.write(save.SaveFile(world=s))).world
+    assert world.high_precision and world.blocks[0].metallic == 7
+    assert world.blocks[0].smoothness is None
+    with pytest.raises(FormatError):
+        structure.read(hp[:-1])
+    s.blocks[0].metallic = 15
+    with pytest.raises(ValueError):
+        s.to_bytes()
+
+
+def test_cli_recognizes_version_zero_structure(tmp_path):
+    from swformats.__main__ import _load
+    path = tmp_path / "old.structure"
+    Structure(roots=[Root()], blocks=[Block(0)]).save(path, version=0)
+    kind, s = _load(str(path))
+    assert kind == "structure" and s.version == 0
 
 
 def test_gzip_is_detected():
@@ -265,7 +330,14 @@ def test_corpus():
         if reader is None:
             continue
         try:
-            reader(open(path, "rb").read())
+            with open(path, "rb") as f:
+                data = f.read()
+            try:
+                reader(data)
+            except FormatError:
+                if ext != ".swmap" or not data.startswith(b"SWMP\x01\x00\x20"):
+                    raise
+                swmap.read_legacy(data)
         except Exception as e:  # noqa: BLE001
             failures.append("%s: %r" % (path, e))
     assert not failures, "\n".join(failures[:20])

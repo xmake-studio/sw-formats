@@ -8,6 +8,7 @@ Read [the conventions](README.md#conventions-used-in-all-specs) first.
 
 - [File layout](#file-layout)
 - [Header](#header)
+- [Early v1 maps](#early-v1-maps)
 - [Body](#body)
 - [Terrain encoding](#terrain-encoding)
 - [Objects](#objects)
@@ -85,6 +86,19 @@ Either absent, or a baseline JPEG of at most 1024 × 1024 pixels in exactly the 
 - and `FF D9` (EOI) as the **last two bytes** of the preview.
 
 Progressive JPEGs, EXIF or comment segments, PNG and anything appended are rejected.
+
+## Early v1 maps
+
+An early editor build also used version 1, with a different layout. Its header starts with `SWMP`, `01 00`, then `20` and 32 ASCII hex digits for the map ID. The current game expects a 16-byte GUID. To convert an early map, use `swmap.read_legacy(data)` in Python or `SwMap.ReadLegacy(data)` in C#, then save the returned map to a new file. The regular readers keep the current game's validation rules.
+
+The importer handles these differences from current v1 files.
+
+- After the text ID come the name, author (up to 64 UTF-16 units), author UID (up to 128), creation ticks and modification ticks. The current layout omits the UID and creation time and limits the author to 32 units on write.
+- After weather, the body repeats the header's `sizeMeters` as an `f32`. Fog and shadow settings take their defaults. Both terrain resolutions are `i32`.
+- Props have no glow flag. Every marker ends with two bytes. Capture points use the first for the letter, and player spawns ignore both.
+- A final `leb128` model count must be zero.
+
+The importer checks the same bounds, preview, text cleanliness and game-mode counts as the current reader. See [legacy-flat.swmap](../samples/legacy-flat.swmap) for a minimal example.
 
 ## Body
 

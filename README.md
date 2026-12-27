@@ -10,6 +10,8 @@ Specifications and reference libraries for the file formats of **Sandbox World**
 
 Use them to build tools around the game: building generators, converters, map makers, viewers, save editors, bots that analyze vehicles, Blender importers, and so on.
 
+**New in 0.2.0** — Both libraries support [metallic and smoothness overrides](docs/structure.md#paint-overrides) in buildings and worlds, recognize the Rocket tube (block 139), and can [import early maps](docs/swmap.md#early-v1-maps). The format definitions were checked against Sandbox World 12.05.
+
 ## What's here
 
 ```
@@ -73,12 +75,9 @@ Windows: `%USERPROFILE%\AppData\LocalLow\XMAKE\Sandbox World\`. Buildings (`*.st
 
 ## How accurate is this?
 
-The specs were written from the game's source code. Both libraries are tested against:
+The specs were written from the game's source code. Both libraries read all [samples](samples) and a separate collection of 1,149 buildings (versions 0–10), 482 worlds and 14 maps, including two early maps read through the legacy importer.
 
-- every sample in [samples/](samples);
-- a corpus of 1,127 `.structure` files (format versions 0–10) and 476 `.save` files from real play, which both libraries read without a single error and decode to bit-identical values;
-- an independent parser used by the game's online services, which they match on every building;
-- each other: given the same data, the Python and C# writers produce byte-identical files. Re-writing a `.save` from the current game reproduces it byte for byte, except for custom-shape block dimensions, which the format quantizes ([lossy fields](docs/structure.md#lossy-fields)).
+We compared both libraries with the independent building writer used by the game's online services. The bytes matched for all 256 metallic and smoothness combinations across versions 1–10 and high-precision versions 8–10. Python and C# also wrote byte-identical worlds with those materials. For fields that can change on a read/write cycle, see [lossy fields](docs/structure.md#lossy-fields).
 
 You can run the corpus test on your own files: set `SW_CORPUS` to your data folder and run the tests (see [python/README.md](python/README.md) and [csharp/README.md](csharp/README.md)).
 

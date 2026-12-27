@@ -7,7 +7,9 @@ and double as small, readable examples of each format.
 import json
 import math
 import os
+import struct
 import sys
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "python"))
@@ -116,12 +118,31 @@ def demo_map() -> swmap.SwMap:
     return m
 
 
+def legacy_map():
+    """An early v1 map built from the old layout, independent of the current writer."""
+    guid = b"00112233445566778899aabbccddeeff"
+    header = (b"SWMP\x01\x00\x20" + guid + b"\x04Flat\x04Demo\x03uid"
+              + struct.pack("<qqf", 100, 200, 128.0)
+              + bytes(9) + b"\x01\x01" + bytes(4))  # caps, no preview
+    body = (struct.pack("<BfBfi", 5, 0.85, 1, 128.0, 129)
+            + bytes(129 * 129 * 2)  # flat heights
+            + struct.pack("<iBH", 128, 1, 2)  # one layer, no splat planes
+            + b"\x02"  # two objects
+            + bytes.fromhex("02 01 00 00 00 0000 01 00")  # capture point B
+            + bytes.fromhex("03 01 00 00 00 0000 00 00")  # player spawn
+            + b"\x00")  # no embedded models
+    enc = zlib.compressobj(9, wbits=-15)
+    compressed = enc.compress(body) + enc.flush()
+    return header + struct.pack("<i", len(compressed)) + compressed
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     files = {
         "cart.structure": structure.write(demo_structure()),
         "cart-world.save": save.write(demo_save()),
         "island.swmap": swmap.write(demo_map()),
+        "legacy-flat.swmap": legacy_map(),
     }
     for name, data in files.items():
         with open(os.path.join(OUT, name), "wb") as f:
@@ -136,6 +157,8 @@ def main():
                          "version": 2, "sizeMeters": 256, "heightRes": 129, "alphaRes": 128, "layers": [2, 4, 5, 9],
                          "objects": 8, "capturePoints": 1, "playerSpawns": 1,
                          "spawnCounts": [0, 0, 0, 1, 0, 0, 1, 1, 0]},
+        "legacy-flat.swmap": {"id": "00112233445566778899aabbccddeeff", "name": "Flat",
+                              "author": "Demo", "modifiedTicks": 200, "layers": [2], "objects": 2},
     }
     with open(os.path.join(OUT, "expected.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(expected, f, indent=2)

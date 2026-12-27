@@ -25,7 +25,19 @@ m = swmap.SwMap.load("Island.swmap")
 print(m.name, m.terrain.size_meters, len(m.objects))
 ```
 
-Command line:
+### Paint and early maps
+
+For painted blocks, `metallic` and `smoothness` take integer levels 0–14. Use `None` to keep a channel's default. Both fields are ignored when `color` is absent.
+
+```python
+block = structure.Block(0, color=(220, 40, 40, 255), metallic=7, smoothness=14)
+
+# Convert an early map with a text GUID to the current layout.
+from pathlib import Path
+swmap.read_legacy(Path("Old.swmap").read_bytes()).save("Converted.swmap")
+```
+
+### Command line
 
 ```bash
 python -m swformats info MyTank.structure

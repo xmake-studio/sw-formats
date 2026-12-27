@@ -152,3 +152,4 @@ The same data in machine-readable form: [`data/blocks.json`](../data/blocks.json
 | 136 | Area sensor | `Radar` | part |  |  |  |  |
 | 137 | Small smoke grenade launcher | `SmallSmokeLauncher` | part |  |  |  |  |
 | 138 | Microcontroller | `PixelDisplay` | part |  |  | microcontroller |  |
+| 139 | Rocket tube | `RocketTube` | part |  |  |  |  |

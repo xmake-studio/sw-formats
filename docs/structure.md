@@ -8,6 +8,7 @@ Read [the conventions](README.md#conventions-used-in-all-specs) first; types lik
 - [Building record](#building-record)
 - [Root](#root)
 - [Block](#block)
+- [Paint overrides](#paint-overrides)
 - [Settings](#settings)
 - [Custom data trailers](#custom-data-trailers)
 - [Block catalog](#block-catalog)
@@ -26,7 +27,7 @@ Buildings that travel through the game's online services may be **gzip-compresse
 
 | Field | Type | Present when | Notes |
 |---|---|---|---|
-| `version` | `u8` | always | Low 7 bits: format version `0`–`10`. Bit 7 (`0x80`): **high precision** flag, only with version ≥ 8. |
+| `version` | `u8` | always | Bits 0–5 hold the version (0–10). Bit 6 (`0x40`) enables [paint overrides](#paint-overrides) for v ≥ 1. Bit 7 (`0x80`) enables high precision for v ≥ 8. |
 | `colorCount` | `u8` | version > 5 and not high precision | `255` = no color table |
 | `rotationCount` | `u16` | version > 5 and not high precision | `65535` = no rotation table |
 | `colors` | `u16[colorCount]` | color table present | packed colors, see [Color](#color) |
@@ -38,7 +39,7 @@ Buildings that travel through the game's online services may be **gzip-compresse
 
 The record must end exactly after the last block.
 
-In the rest of this document, `v` is the format version (flag removed) and `hp` means the high-precision flag is set.
+In the rest of this document, `v = version & 0x3F` and `hp` means the high-precision flag is set.
 
 ## Root
 
@@ -83,8 +84,8 @@ The resolution is `boundsSize / 32767` per axis; a root 100 units tall has a ver
 | Field | Type | Present when | Notes |
 |---|---|---|---|
 | `position` | `vec3` | v == 0 or hp | world position |
-| `position` | `i16[3]` | otherwise | [quantized](#quantized-positions) |
-| `rotation` | `vec3` | hp | Euler angles, degrees |
+| `position` | `i16[3]` | otherwise | [quantized](#quantized-positions), X may carry a [paint flag](#paint-overrides) |
+| `rotation` | `vec3` | hp | Euler angles in degrees, X may carry a [paint flag](#paint-overrides) |
 | `rotation` | `u8` / `u16` | rotation table present | index into `rotations`: `u8` when `rotationCount ≤ 256`, else `u16` |
 | `rotation` | `u16[3]` | otherwise | quantized Euler angles |
 | `id` | `u8` | always | block ID, see [block-ids.md](block-ids.md) |
@@ -105,6 +106,7 @@ The resolution is `boundsSize / 32767` per axis; a root 100 units tall has a ver
 | `color` | `u8[4]` | flag bit 3 clear, v == 0 | RGBA |
 | `color` | `u8` | flag bit 3 clear, color table present | index into `colors` |
 | `color` | `u16` | flag bit 3 clear, otherwise | packed, see [Color](#color) |
+| `material` | `u8` | color present and this block has a [paint override](#paint-overrides) | metallic in bits 4–7, smoothness in bits 0–3 |
 
 ### Flags
 
@@ -138,6 +140,21 @@ a = 255
 ```
 
 Packing: `c = ((b & 0xF8) << 8) | ((g & 0xFC) << 3) | (r >> 3)`. Version 0 stored full RGBA bytes instead.
+
+## Paint overrides
+
+A painted block can override either or both of its material's metallic and smoothness values. When any block does, set `0x40` in the building's version byte. With this bit clear, read positions and rotations normally and skip all material handling.
+
+With `0x40` set, each block carries a marker in an existing field. Extract it **before** converting the transform.
+
+| Mode | How to read the marker | How to write it |
+|---|---|---|
+| Quantized | Bits 15 and 14 of the signed X position offset differ. If they differ, XOR the offset with `0x4000` before dequantizing. | Clamp the quantized X offset to −16384…16383. XOR it with `0x4000` for a block with an override. |
+| High precision | The sign bit of the X Euler angle is set. Clear the sign bit before using the angle. Test the raw bit because `-0.0 < 0` is false. | Wrap negative X angles into [0, 360), normalize negative zero to zero and negate X for a block with an override. A marked zero is `0x80000000`. |
+
+For each marked, painted block, read **one extra byte** immediately after the color or its table index. Its high nibble is metallic and its low nibble is smoothness. Levels 0–14 represent `level / 14`. Level 15 keeps that channel's original material value. For example, `0x7F` sets metallic to 0.5 and keeps the original smoothness. `0x00` overrides both channels to zero.
+
+When both channels use the material defaults, leave the block unmarked and omit the extra byte. Unpainted blocks never have a material byte. The color table still contains only RGB565 colors, so blocks with different materials can share a color index.
 
 ## Settings
 
@@ -243,6 +260,8 @@ These map the block's wires to its input/output slots. `slotBlocks` lists the in
 - **Inputs**: blocks wired *to* this block, numbered in the order they appear in the file.
 - **Outputs**: this block's own `wires`, numbered in order.
 
+An empty layout uses two empty arrays. Older input-only layouts have equal array lengths and no separator. When `slotBlocks` is one byte longer than `slotIds`, the extra byte is the `255` separator. A wire without an explicit entry takes its index as the slot if that slot is free.
+
 ## Block catalog
 
 Three facts per block ID decide how a block is parsed. [`data/blocks.json`](../data/blocks.json) has them for every ID, and [block-ids.md](block-ids.md) shows them as a table.
@@ -272,7 +291,7 @@ Block indices (in `joint`, `wires`, block refs and slot tables) are positions in
 
 ## Version history
 
-The game reads every version. It writes `.structure` files at version 10 without high precision, and the building inside `.save` files at version 10 with high precision (first byte `0x8A`).
+The game reads every version. New buildings use version 10. The first byte of a `.structure` is `0x0A` or `0x4A` with paint overrides. Inside a `.save` the corresponding high-precision bytes are `0x8A` and `0xCA`.
 
 | Version | Change |
 |---|---|
@@ -306,7 +325,7 @@ High-precision buildings (inside `.save` files) store positions and rotations ex
 
 ## Writing files the game accepts
 
-- Use version 10 unless you need older game builds to read the file. A writer must raise the version to 9 when a joint has the external-grip bit, and to 10 when a joint has a rest pose, because older versions cannot store them.
+- Use version 10 unless you need older game builds to read the file. Paint overrides require at least v1, external grips v9 and joint rest poses v10. Builds predating material overrides cannot read the `0x40` flag. Clear both channels on every block to target those builds.
 - Group blocks by root in ascending root order and set each `lastBlockIndex` to its root's last block. Don't leave an empty root before a non-empty one.
 - **Bounds**: start from a box centered on the root's `position` with size `(1, 1, 1)` and grow it to include every block position of that root, the way Unity's `Bounds.Encapsulate` does: `min/max` per axis, then `extents = (max - min) * 0.5` and `center = min + extents`. Then quantize with `trunc((p - center) * mult)`. Any box containing all the root's blocks reads back correctly; this procedure just matches the game byte for byte.
 - **Lookup tables** are optional (`255` / `65535` = none); the reader accepts either. The game uses a color table when `paintedBlocks / distinctColors > 2` and there are fewer than 255 distinct colors. It uses a rotation table when `blocks / distinctRotations` exceeds 1.2 (if there are at most 256 distinct rotations) or 1.5 (otherwise), and there are fewer than 65535 distinct rotations. Table entries are in order of first use.

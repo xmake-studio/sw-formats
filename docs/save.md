@@ -53,8 +53,8 @@ LevelSavingManager+SaveData              (root object)
 | Member | NRBF type | Meaning |
 |---|---|---|
 | `_Player` | class | the player, see below |
-| `building` | `byte[]` | every root and block of the world, as a [building record](structure.md#building-record). Current builds write version 10 with the high-precision flag (first byte `0x8A`): positions and rotations as raw floats in world coordinates. Older saves contain low-precision versions 1–8. |
-| `Roots`, `Blocks` | class arrays | Before `building` existed, roots and blocks were stored as objects here. The current game always writes null; none of the 476 saves the libraries were tested on has them. |
+| `building` | `byte[]` | Every root and block of the world, as a [building record](structure.md#building-record). Current builds write version 10 in high precision. The first byte is `0x8A` or `0xCA` with [paint overrides](structure.md#paint-overrides). In the latter case the sign bit of each block's X rotation encodes its material marker. Older saves contain low-precision versions 1–8. |
+| `Roots`, `Blocks` | class arrays | Before `building` existed, roots and blocks were stored as objects here. The current game always writes null. |
 | `freezedRoots` | `bool[]` | one flag per root of `building`, in root order: is the root frozen in place? Absent in older saves. Ignore it if its length differs from the root count. |
 | `Settings` | class | the world's map and rules, see below; null in some old saves |
 

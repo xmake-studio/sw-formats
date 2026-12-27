@@ -128,6 +128,26 @@ namespace SWFormats.Tests
         }
 
         [Fact]
+        public void ImportsLegacyMap()
+        {
+            var data = Sample("legacy-flat.swmap");
+            Assert.Throws<SWFormats.FormatException>(() => SwMap.Read(data));
+            var m = SwMap.ReadLegacy(data);
+            Assert.Equal("00112233445566778899aabbccddeeff", m.Id);
+            Assert.Equal("Flat", m.Name);
+            Assert.Equal("Demo", m.Author);
+            Assert.Equal(200, m.ModifiedTicks);
+            Assert.Equal(new ushort[] { 2 }, m.Terrain.LayerIds);
+            Assert.Equal(2, m.Objects.Count);
+            Assert.Equal(1, m.Objects[0].Letter);
+            Assert.Equal(MapObjectKind.PlayerSpawn, m.Objects[1].Kind);
+            var copy = SwMap.Read(m.Write());
+            Assert.Equal(m.ComputeCaps(), copy.ComputeCaps());
+            Assert.Equal(m.Terrain.Heights, copy.Terrain.Heights);
+            Assert.Throws<SWFormats.FormatException>(() => SwMap.ReadLegacy(data[..^1]));
+        }
+
+        [Fact]
         public void MapRoundTrips()
         {
             var m = SwMap.Read(Sample("island.swmap"));
@@ -175,6 +195,68 @@ namespace SWFormats.Tests
             for (int i = 0; i < 3; i++)
                 for (int k = 0; k < 3; k++)
                     Assert.InRange(o.Blocks[i].Position[k] - s.Blocks[i].Position[k], -1e-3f, 1e-3f);
+        }
+
+        [Theory]
+        [MemberData(nameof(Versions))]
+        public void PaintOverrides(byte version, bool highPrecision)
+        {
+            var red = new Rgba32(255, 0, 0);
+            var s = new Structure
+            {
+                Roots = { new Root() },
+                Blocks =
+                {
+                    new Block { Id = 0, Position = new Vec3(-1, 0, 0), Color = red, Metallic = 0, Smoothness = 0 },
+                    new Block { Id = 139, Position = new Vec3(1, 0, 0), Color = red, Smoothness = 14, Name = "Tube" },
+                    new Block { Id = 0, Color = red, Rotation = new Vec3(-90, 0, 0), Metallic = 7 },
+                    new Block { Id = 0, Color = red, Rotation = new Vec3(-0f, 0, 0) },
+                    new Block { Id = 0 },
+                },
+            };
+            var options = new StructureWriteOptions { Version = version, HighPrecision = highPrecision };
+            var data = s.Write(options);
+            byte effectiveVersion = Math.Max((byte)1, version);
+            Assert.Equal(effectiveVersion | (highPrecision ? 0xC0 : 0x40), data[0]);
+            var result = Structure.Read(data);
+            Assert.Equal(effectiveVersion, result.Version);
+            Assert.Equal(highPrecision, result.HighPrecision);
+            Assert.Equal("Tube", result.Blocks[1].Name);
+            for (int i = 0; i < s.Blocks.Count; i++)
+            {
+                var a = s.Blocks[i];
+                var b = result.Blocks[i];
+                Assert.Equal((a.Id, a.Color, a.Metallic, a.Smoothness), (b.Id, b.Color, b.Metallic, b.Smoothness));
+                Assert.InRange(b.Position.X - a.Position.X, -0.001f, 0.001f);
+                a.Metallic = a.Smoothness = null;
+            }
+            Assert.InRange(result.Blocks[2].Rotation.X, 269.99f, 270.01f);
+            options.Version = effectiveVersion;
+            var plain = s.Write(options);
+            Assert.Equal(data[0] ^ 0x40, plain[0]);
+            Assert.Equal(plain.Length + 3, data.Length);
+        }
+
+        [Fact]
+        public void PaintBytesAndSave()
+        {
+            var s = new Structure
+            {
+                Roots = { new Root() },
+                Blocks = { new Block { Id = 0, Color = new Rgba32(255, 0, 0), Metallic = 7 } },
+            };
+            // X offset 0 with bit 14 flipped, or a negative zero X angle in high precision.
+            Assert.Equal("00400000000000000000000000341F007F", Convert.ToHexString(s.Write()[^17..]));
+            var hp = s.Write(new StructureWriteOptions { HighPrecision = true });
+            Assert.Equal(0xCA, hp[0]);
+            Assert.Equal("00000080000000000000000000341F007F", Convert.ToHexString(hp[^17..]));
+            var world = SaveFile.Read(new SaveFile { World = s }.Write()).World;
+            Assert.True(world.HighPrecision);
+            Assert.Equal(7, world.Blocks[0].Metallic);
+            Assert.Null(world.Blocks[0].Smoothness);
+            Assert.Throws<SWFormats.FormatException>(() => Structure.Read(hp[..^1]));
+            s.Blocks[0].Metallic = 15;
+            Assert.Throws<ArgumentException>(() => s.Write());
         }
 
         [Fact]
@@ -294,7 +376,14 @@ namespace SWFormats.Tests
                     {
                         case ".structure": Structure.Load(path); break;
                         case ".save": SaveFile.Load(path); break;
-                        case ".swmap": SwMap.Load(path); break;
+                        case ".swmap":
+                            var data = File.ReadAllBytes(path);
+                            try { SwMap.Read(data); }
+                            catch (SWFormats.FormatException) when (data.Length > 6 && data[6] == 32)
+                            {
+                                SwMap.ReadLegacy(data);
+                            }
+                            break;
                     }
                 }
                 catch (Exception e) { failures.Add($"{path}: {e.Message}"); }

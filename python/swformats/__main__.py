@@ -18,7 +18,8 @@ def _load(path: str):
     low = path.lower()
     if low.endswith(".swmap") or data[:4] == b"SWMP":
         return "swmap", swmap.read(data)
-    if low.endswith(".save") or data[:1] == b"\x00":
+    # Version 0 buildings share their first byte with the NRBF stream header.
+    if low.endswith(".save") or (not low.endswith(".structure") and data[:1] == b"\x00"):
         return "save", save.read(data)
     return "structure", structure.read(data)
 

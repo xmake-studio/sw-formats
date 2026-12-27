@@ -6,12 +6,17 @@
     <Nullable>disable</Nullable>
     <RootNamespace>SWFormats</RootNamespace>
     <AssemblyName>SWFormats</AssemblyName>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Description>Read and write Sandbox World files: .structure (buildings), .save (worlds) and .swmap (custom maps). No dependencies; works in Unity.</Description>
     <PackageTags>sandbox-world;file-format;structure;swmap;save</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591;CS1573</NoWarn>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
 
 </Project>

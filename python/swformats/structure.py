@@ -23,6 +23,7 @@ RGBAf = Tuple[float, float, float, float]
 LATEST_VERSION = 10
 #: First byte of a gzip stream; never used as a version so compressed files can be detected.
 GZIP_RESERVED_VERSION = 31
+PAINT_FLAG = 0x40
 HIGH_PRECISION_FLAG = 0x80
 
 _ROT_MULT = f32(65535 / 360)   # degrees -> u16 steps
@@ -103,6 +104,12 @@ class Block:
     extra_ints: List[int] = field(default_factory=list)  # game: AdditionalInts
     settings: Optional[BlockSettings] = None
     color: Optional[RGBA] = None                  # paint (0..255); None = unpainted
+    metallic: Optional[int] = None                # paint levels 0..14, None = material default
+    smoothness: Optional[int] = None
+
+    @property
+    def has_paint_override(self) -> bool:
+        return self.color is not None and (self.metallic is not None or self.smoothness is not None)
 
 
 @dataclass
@@ -183,10 +190,12 @@ def is_gzip(data: bytes) -> bool:
 
 
 def _read(r: Reader, catalog: BlockCatalog) -> Structure:
-    version = r.u8()
-    hp = version >= HIGH_PRECISION_FLAG
-    if hp:
-        version -= HIGH_PRECISION_FLAG
+    header = r.u8()
+    hp = bool(header & HIGH_PRECISION_FLAG)
+    paint = bool(header & PAINT_FLAG)
+    version = header & 0x3F
+    if paint and version == 0:
+        raise FormatError("paint overrides need version 1 or newer")
     if version > LATEST_VERSION:
         raise FormatError("building version %d is newer than this library (%d)" % (version, LATEST_VERSION))
 
@@ -219,7 +228,7 @@ def _read(r: Reader, catalog: BlockCatalog) -> Structure:
     for i in range(r.u16()):
         if version >= 2 and root_index + 1 < len(roots) and i > roots[root_index].last_block_index:
             root_index += 1
-        blocks.append(_read_block(r, version, hp, catalog, roots, mults, root_index,
+        blocks.append(_read_block(r, version, hp, paint, catalog, roots, mults, root_index,
                                   colors, rotations, single_byte_rot))
 
     return Structure(roots=roots, blocks=blocks, version=version, high_precision=hp)
@@ -233,14 +242,23 @@ def _pos_mult(size: Vec3) -> Vec3:
     return tuple(f32(f32(1.0 / s) * _I16_MAX) if s != 0 else math.inf for s in size)
 
 
-def _read_block(r, version, hp, catalog, roots, mults, root_index, colors, rotations, single_byte_rot) -> Block:
+def _read_block(r, version, hp, paint, catalog, roots, mults, root_index, colors, rotations, single_byte_rot) -> Block:
+    override = False
     if version == 0 or hp:
         raw_pos = (r.f32(), r.f32(), r.f32())
     else:
-        raw_pos = (r.i16(), r.i16(), r.i16())
+        x = r.i16()
+        # In a signed 15-bit offset, bits 15 and 14 normally match.
+        if paint and not -16384 <= x <= 16383:
+            override = True
+            x ^= 0x4000
+        raw_pos = (x, r.i16(), r.i16())
 
     if hp:
-        rot = (r.f32(), r.f32(), r.f32())
+        angle = r.f32()
+        # The sign bit also carries the flag when the X angle is -0.0.
+        override = paint and math.copysign(1.0, angle) < 0
+        rot = (-angle if override else angle, r.f32(), r.f32())
     else:
         if rotations is not None:
             q = rotations[r.u8() if single_byte_rot else r.u16()]
@@ -306,6 +324,11 @@ def _read_block(r, version, hp, catalog, roots, mults, root_index, colors, rotat
             b.color = rgb565_to_rgba(colors[r.u8()])
         else:
             b.color = rgb565_to_rgba(r.u16())
+        if override:
+            packed = r.u8()
+            metallic, smoothness = packed >> 4, packed & 15
+            b.metallic = None if metallic == 15 else metallic
+            b.smoothness = None if smoothness == 15 else smoothness
     return b
 
 
@@ -433,14 +456,17 @@ def write(s: Structure, version: int = LATEST_VERSION, high_precision: bool = Fa
           compress: bool = False, catalog: Optional[BlockCatalog] = None) -> bytes:
     """Serialize a building the way the game does.
 
-    ``version`` is raised automatically when the data needs a newer one (external
-    joints need 9, joint rest poses need 10). ``high_precision`` (version 8+) stores
+    ``version`` is raised automatically when the data needs a newer one (paint
+    overrides need 1, external joints 9, joint rest poses 10). ``high_precision`` (version 8+) stores
     raw floats instead of quantized positions/rotations; the game uses it inside
     ``.save`` files and the quantized form for ``.structure`` files.
     """
     catalog = catalog or BlockCatalog.default()
     if not 0 <= version <= LATEST_VERSION:
         raise ValueError("version must be 0..%d" % LATEST_VERSION)
+    paint = any(b.has_paint_override for b in s.blocks)
+    if paint:
+        version = max(version, 1)
     for b in s.blocks:
         if b.joint and b.joint.external:
             version = max(version, 10 if b.joint.rest_position is not None else 9)
@@ -450,7 +476,7 @@ def write(s: Structure, version: int = LATEST_VERSION, high_precision: bool = Fa
     _validate(s, catalog, version)
 
     w = Writer()
-    w.u8(version + (HIGH_PRECISION_FLAG if hp else 0))
+    w.u8(version | (HIGH_PRECISION_FLAG if hp else 0) | (PAINT_FLAG if paint else 0))
 
     color_ids: List[int] = []
     rot_ids: List[int] = []
@@ -507,14 +533,31 @@ def write(s: Structure, version: int = LATEST_VERSION, high_precision: bool = Fa
     w.u16(len(s.blocks))
     for i, b in enumerate(s.blocks):
         info = catalog[b.id]
+        override = b.has_paint_override
         if version == 0 or hp:
             _write_vec3(w, b.position)
         else:
             c, m = centers[b.root], mults[b.root]
             for k in range(3):
-                w.i16(_trunc_i16(f32(f32(b.position[k] - c[k]) * m[k])))
+                offset = _trunc_i16(f32(f32(b.position[k] - c[k]) * m[k]))
+                if paint and k == 0:
+                    offset = max(-16384, min(16383, offset))
+                    if override:
+                        offset ^= 0x4000
+                w.i16(offset)
         if hp:
-            _write_vec3(w, b.rotation)
+            x, y, z = b.rotation
+            if paint:
+                x = f32(x)
+                if x == 0 or math.isnan(x):
+                    x = 0.0
+                elif x < 0:
+                    # Match Unity's Mathf.Repeat in single precision.
+                    turns = math.floor(f32(x / 360.0))
+                    x = min(360.0, max(0.0, f32(x - f32(turns * 360.0))))
+                if override:
+                    x = -x
+            _write_vec3(w, (x, y, z))
         elif use_rots:
             (w.u8 if single_byte_rot else w.u16)(rot_ids[i])
         else:
@@ -577,6 +620,10 @@ def write(s: Structure, version: int = LATEST_VERSION, high_precision: bool = Fa
                 w.u8(color_ids[i])
             else:
                 w.u16(rgba_to_rgb565(b.color))
+            if override:
+                metallic = 15 if b.metallic is None else b.metallic
+                smoothness = 15 if b.smoothness is None else b.smoothness
+                w.u8((metallic << 4) | smoothness)
 
     data = w.getvalue()
     return gzip.compress(data, mtime=0) if compress else data
@@ -595,6 +642,9 @@ def _validate(s: Structure, catalog: BlockCatalog, version: int) -> None:
         prev = b.root
         if not 0 <= b.id <= 255 or b.id not in catalog:
             raise ValueError("block %d: unknown block id %d" % (i, b.id))
+        for level in (b.metallic, b.smoothness):
+            if level is not None and (not isinstance(level, int) or not 0 <= level <= 14):
+                raise ValueError("block %d: metallic and smoothness must be 0..14 or None" % i)
         if len(b.wires) > 255 or len(b.extra_ints) > 255:
             raise ValueError("block %d: at most 255 wires / extra ints" % i)
     used = {b.root for b in s.blocks}

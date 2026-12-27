@@ -95,6 +95,9 @@ namespace SWFormats
         public BlockSettings Settings;
         /// <summary>Paint color, or null when unpainted.</summary>
         public Rgba32? Color;
+        /// <summary>Paint levels from 0 to 14. Null keeps that channel's material default.</summary>
+        public int? Metallic, Smoothness;
+        public bool HasPaintOverride => Color.HasValue && (Metallic.HasValue || Smoothness.HasValue);
     }
 
     /// <summary>A rigid body: blocks that move together.</summary>
@@ -126,6 +129,7 @@ namespace SWFormats
         public const byte LatestVersion = 10;
         /// <summary>First byte of gzip; never used as a version.</summary>
         public const byte GzipReservedVersion = 31;
+        public const byte PaintFlag = 0x40;
         public const byte HighPrecisionFlag = 0x80;
 
         private const float RotMult = ushort.MaxValue / 360f;
@@ -175,9 +179,12 @@ namespace SWFormats
 
         private static Structure Read(BinaryReader r, BlockCatalog catalog)
         {
-            byte version = r.ReadByte();
-            bool hp = version >= HighPrecisionFlag;
-            if (hp) version -= HighPrecisionFlag;
+            byte header = r.ReadByte();
+            bool hp = (header & HighPrecisionFlag) != 0;
+            bool paint = (header & PaintFlag) != 0;
+            byte version = (byte)(header & 0x3F);
+            if (paint && version == 0)
+                throw new FormatException("paint overrides need version 1 or newer");
             if (version > LatestVersion)
                 throw new FormatException($"building version {version} is newer than this library ({LatestVersion})");
 
@@ -225,7 +232,7 @@ namespace SWFormats
             {
                 if (version >= 2 && rootIndex + 1 < rootCount && i > s.Roots[rootIndex].LastBlockIndex)
                     rootIndex++;
-                s.Blocks.Add(ReadBlock(r, s, version, hp, catalog, mults, rootIndex, colors, rotations, singleByteRot));
+                s.Blocks.Add(ReadBlock(r, s, version, hp, paint, catalog, mults, rootIndex, colors, rotations, singleByteRot));
             }
 
             return s;
@@ -234,10 +241,11 @@ namespace SWFormats
         private static Vec3 PositionMultiplier(Vec3 size) =>
             new Vec3(1f / size.X * short.MaxValue, 1f / size.Y * short.MaxValue, 1f / size.Z * short.MaxValue);
 
-        private static Block ReadBlock(BinaryReader r, Structure s, byte version, bool hp, BlockCatalog catalog,
+        private static Block ReadBlock(BinaryReader r, Structure s, byte version, bool hp, bool paint, BlockCatalog catalog,
             Vec3[] mults, int rootIndex, ushort[] colors, ushort[] rotations, bool singleByteRot)
         {
             var b = new Block();
+            bool hasOverride = false;
             float x, y, z;
             if (version == 0 || hp)
             {
@@ -245,12 +253,19 @@ namespace SWFormats
             }
             else
             {
-                x = r.ReadInt16(); y = r.ReadInt16(); z = r.ReadInt16();
+                // In a signed 15-bit offset, bits 15 and 14 normally match.
+                short offset = r.ReadInt16();
+                hasOverride = paint && (offset < -16384 || offset > 16383);
+                x = hasOverride ? offset ^ 0x4000 : offset;
+                y = r.ReadInt16(); z = r.ReadInt16();
             }
 
             if (hp)
             {
                 b.Rotation = Bin.ReadVec3(r);
+                // The sign bit also carries the flag when the X angle is -0.0.
+                hasOverride = paint && BitConverter.SingleToInt32Bits(b.Rotation.X) < 0;
+                if (hasOverride) b.Rotation.X = -b.Rotation.X;
             }
             else if (rotations != null)
             {
@@ -340,6 +355,13 @@ namespace SWFormats
                 }
                 else
                     b.Color = Rgba32.FromRgb565(r.ReadUInt16());
+                if (hasOverride)
+                {
+                    byte packed = r.ReadByte();
+                    int metallic = packed >> 4, smoothness = packed & 15;
+                    if (metallic != 15) b.Metallic = metallic;
+                    if (smoothness != 15) b.Smoothness = smoothness;
+                }
             }
 
             return b;
@@ -520,7 +542,7 @@ namespace SWFormats
 
         /// <summary>
         /// Serializes the building like the game. The version is raised when the data needs a newer one
-        /// (external joints need 9, joint rest poses 10).
+        /// (paint overrides need 1, external joints 9, joint rest poses 10).
         /// </summary>
         public byte[] Write(StructureWriteOptions options = null)
         {
@@ -528,6 +550,8 @@ namespace SWFormats
             var catalog = options.Catalog ?? BlockCatalog.Default;
             byte version = options.Version;
             if (version > LatestVersion) throw new ArgumentException($"version must be 0..{LatestVersion}");
+            bool paint = Blocks.Any(b => b.HasPaintOverride);
+            if (paint && version == 0) version = 1;
             foreach (var b in Blocks)
                 if (b.Joint != null && b.Joint.External)
                     version = Math.Max(version, b.Joint.RestPosition.HasValue ? (byte)10 : (byte)9);
@@ -537,7 +561,7 @@ namespace SWFormats
 
             using var ms = new MemoryStream();
             using (var w = new BinaryWriter(ms, Encoding.UTF8, true))
-                WriteTo(w, version, hp, catalog);
+                WriteTo(w, version, hp, paint, catalog);
 
             var bytes = ms.ToArray();
             if (!options.Compress) return bytes;
@@ -562,6 +586,8 @@ namespace SWFormats
                 prev = b.Root;
                 used.Add(b.Root);
                 if (b.Id < 0 || b.Id > 255 || !catalog.Contains(b.Id)) throw new ArgumentException($"block {i}: unknown block id {b.Id}");
+                if (b.Metallic is < 0 or > 14 || b.Smoothness is < 0 or > 14)
+                    throw new ArgumentException($"block {i}: metallic and smoothness must be 0..14 or null");
                 if (b.Wires.Count > 255 || b.ExtraInts.Count > 255) throw new ArgumentException($"block {i}: at most 255 wires / extra ints");
             }
             if (version >= 2 && used.Count > 0 && used.Max() + 1 != used.Count)
@@ -598,9 +624,9 @@ namespace SWFormats
             return (center, new Vec3(ext.X * 2f, ext.Y * 2f, ext.Z * 2f));
         }
 
-        private void WriteTo(BinaryWriter w, byte version, bool hp, BlockCatalog catalog)
+        private void WriteTo(BinaryWriter w, byte version, bool hp, bool paint, BlockCatalog catalog)
         {
-            w.Write((byte)(version + (hp ? HighPrecisionFlag : 0)));
+            w.Write((byte)(version | (hp ? HighPrecisionFlag : 0) | (paint ? PaintFlag : 0)));
 
             var colorIds = new int[Blocks.Count];
             var rotIds = new int[Blocks.Count];
@@ -673,6 +699,7 @@ namespace SWFormats
             {
                 var b = Blocks[i];
                 var info = catalog[b.Id];
+                bool hasOverride = b.HasPaintOverride;
 
                 if (version == 0 || hp)
                     Bin.Write(w, b.Position);
@@ -680,13 +707,29 @@ namespace SWFormats
                 {
                     var c = centers[b.Root];
                     var m = mults[b.Root];
-                    w.Write(Bin.TruncShort((b.Position.X - c.X) * m.X));
+                    short offset = Bin.TruncShort((b.Position.X - c.X) * m.X);
+                    if (paint)
+                    {
+                        offset = (short)Bin.Clamp(offset, -16384, 16383);
+                        if (hasOverride) offset = (short)(offset ^ 0x4000);
+                    }
+                    w.Write(offset);
                     w.Write(Bin.TruncShort((b.Position.Y - c.Y) * m.Y));
                     w.Write(Bin.TruncShort((b.Position.Z - c.Z) * m.Z));
                 }
 
                 if (hp)
-                    Bin.Write(w, b.Rotation);
+                {
+                    var rotation = b.Rotation;
+                    if (paint)
+                    {
+                        float x = rotation.X;
+                        if (x == 0 || float.IsNaN(x)) x = 0f;
+                        else if (x < 0) x = Bin.Clamp(x - MathF.Floor(x / 360f) * 360f, 0f, 360f);
+                        rotation.X = hasOverride ? -x : x;
+                    }
+                    Bin.Write(w, rotation);
+                }
                 else if (useRots)
                 {
                     if (singleByteRot) w.Write((byte)rotIds[i]);
@@ -755,6 +798,7 @@ namespace SWFormats
                     if (version == 0) { w.Write(col.R); w.Write(col.G); w.Write(col.B); w.Write(col.A); }
                     else if (useColors) w.Write((byte)colorIds[i]);
                     else w.Write(col.ToRgb565());
+                    if (hasOverride) w.Write((byte)(((b.Metallic ?? 15) << 4) | (b.Smoothness ?? 15)));
                 }
             }
         }

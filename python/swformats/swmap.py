@@ -413,18 +413,29 @@ def _read_clean_string(r: Reader, max_chars: int) -> str:
     return s
 
 
-def _read_header(r: Reader) -> MapHeader:
+def _read_header(r: Reader, legacy: bool = False) -> MapHeader:
     if r.u32() != MAGIC:
         raise FormatError("not a custom map file")
     version = r.u16()
     if version not in (VERSION, VERSION_ALPHA):
         raise FormatError("unsupported custom map format")
-    gid = r.bytes(16)
-    if gid == bytes(16):
+    if legacy:
+        if version != VERSION or r.u8() != 32:
+            raise FormatError("expected a legacy v1 map with a text id")
+        raw_id = r.bytes(32)
+        if any(c not in b"0123456789abcdefABCDEF" for c in raw_id):
+            raise FormatError("bad map id")
+        gid = uuid.UUID(hex=raw_id.decode("ascii"))
+    else:
+        gid = uuid.UUID(bytes_le=r.bytes(16))
+    if not gid.int:
         raise FormatError("bad map id")
-    map_id = uuid.UUID(bytes_le=gid).hex
+    map_id = gid.hex
     name = _read_clean_string(r, MAX_NAME_LENGTH)
-    author = _read_clean_string(r, MAX_AUTHOR_LENGTH)
+    author = _read_clean_string(r, 64 if legacy else MAX_AUTHOR_LENGTH)
+    if legacy:
+        _read_clean_string(r, 128)  # author UID, absent in the current layout
+        r.i64()  # creation time
     ticks = r.i64()
     if ticks < 0 or ticks > 3155378975999999999:
         raise FormatError("bad date")
@@ -450,17 +461,26 @@ def read_header(data: bytes) -> MapHeader:
 
 def read(data: bytes, max_bytes: int = MAX_LOCAL_FILE_BYTES) -> SwMap:
     """Parse and fully validate a map. Use ``max_bytes=MAX_ONLINE_FILE_BYTES`` for downloads."""
+    return _read_map(data, max_bytes, legacy=False)
+
+
+def read_legacy(data: bytes, max_bytes: int = MAX_LOCAL_FILE_BYTES) -> SwMap:
+    """Import an early v1 map with a text GUID. Saving it writes the current layout."""
+    return _read_map(data, max_bytes, legacy=True)
+
+
+def _read_map(data: bytes, max_bytes: int, legacy: bool) -> SwMap:
     if len(data) > max_bytes:
         raise FormatError("map file too large")
     r = Reader(data)
-    h = _read_header(r)
+    h = _read_header(r, legacy)
     blen = r.i32()
     if blen <= 0 or blen != r.remaining:
         raise FormatError("bad body length")
     body = _inflate(r.bytes(blen))
     m = SwMap(id=h.id, name=h.name, author=h.author, modified_ticks=h.modified_ticks,
               preview_jpeg=h.preview_jpeg or None)
-    _read_body(Reader(body), m, h.size_meters, h.version)
+    _read_body(Reader(body), m, h.size_meters, h.version, legacy)
     if Caps.compute(m.objects) != h.caps:
         raise FormatError("header does not match the map")
     return m
@@ -477,17 +497,21 @@ def _inflate(data: bytes) -> bytes:
     return out
 
 
-def _read_body(r: Reader, m: SwMap, size_meters: float, version: int) -> None:
+def _read_body(r: Reader, m: SwMap, size_meters: float, version: int, legacy: bool) -> None:
     flags = r.u8()
-    if flags & ~15:
+    if flags & ~(7 if legacy else 15):
         raise FormatError("bad environment")
     e = Environment(water=bool(flags & 1), ice=bool(flags & 2), edge_walls=bool(flags & 4), fog=bool(flags & 8))
     e.time = r.f32()
     e.weather = r.u8()
-    e.shadow_distance = r.u16()
-    e.fog_mode = r.u8()
-    e.fog_color = (r.u8(), r.u8(), r.u8())
-    e.fog_distance = r.u16()
+    if legacy:
+        if r.f32() != size_meters:
+            raise FormatError("header does not match the map size")
+    else:
+        e.shadow_distance = r.u16()
+        e.fog_mode = r.u8()
+        e.fog_color = (r.u8(), r.u8(), r.u8())
+        e.fog_distance = r.u16()
     if not FOG_LINEAR <= e.fog_mode <= FOG_EXPONENTIAL_SQUARED or not MIN_FOG <= e.fog_distance <= MAX_FOG:
         raise FormatError("bad fog")
     if not MIN_SHADOW <= e.shadow_distance <= MAX_SHADOW:
@@ -497,11 +521,11 @@ def _read_body(r: Reader, m: SwMap, size_meters: float, version: int) -> None:
     m.env = e
 
     t = Terrain(size_meters=size_meters)
-    t.height_res = r.u16()
+    t.height_res = r.i32() if legacy else r.u16()
     if t.height_res not in HEIGHT_RES_OPTIONS:
         raise FormatError("bad heightmap resolution")
     t.heights = _read_predicted16(r, t.height_res)
-    t.alpha_res = r.u16()
+    t.alpha_res = r.i32() if legacy else r.u16()
     if t.alpha_res not in ALPHA_RES_OPTIONS:
         raise FormatError("bad alphamap resolution")
     layers = r.u8()
@@ -519,11 +543,21 @@ def _read_body(r: Reader, m: SwMap, size_meters: float, version: int) -> None:
     m.objects = []
     for _ in range(count):
         o = _read_object(r, half, version)
+        if legacy:
+            # Every marker used to end in two bytes, even for unused fields.
+            if o.kind == CAPTURE_POINT:
+                r.u8()
+            elif o.kind == PLAYER_SPAWN:
+                r.bytes(2)
+            if o.glow:
+                raise FormatError("bad object flags")
         if o.kind == CAPTURE_POINT:
             if o.letter in letters:
                 raise FormatError("duplicate capture point")
             letters.add(o.letter)
         m.objects.append(o)
+    if legacy and r.leb128() != 0:
+        raise FormatError("unsupported embedded models")
     if r.remaining:
         raise FormatError("unexpected data after the map")
     if version != version_for(m):

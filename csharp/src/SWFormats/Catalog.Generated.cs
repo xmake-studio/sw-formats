@@ -144,6 +144,7 @@ namespace SWFormats
             new BlockInfo(136, "Area sensor", "Radar", BlockKind.Part, false, false, CustomData.None, new Vec3(0.0f, 0.0f, 0.0f)),
             new BlockInfo(137, "Small smoke grenade launcher", "SmallSmokeLauncher", BlockKind.Part, false, false, CustomData.None, new Vec3(0.0f, 0.0f, 0.0f)),
             new BlockInfo(138, "Microcontroller", "PixelDisplay", BlockKind.Part, false, false, CustomData.Microcontroller, new Vec3(0.0f, 0.0f, 0.0f)),
+            new BlockInfo(139, "Rocket tube", "RocketTube", BlockKind.Part, false, false, CustomData.None, new Vec3(0.0f, 0.0f, 0.0f)),
         };
     }
 

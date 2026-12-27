@@ -528,21 +528,34 @@ namespace SWFormats
             catch (InvalidDataException e) { throw new FormatException("bad map body: " + e.Message); }
         }
 
-        private static MapHeader ReadHeader(BinaryReader r)
+        private static MapHeader ReadHeader(BinaryReader r, bool legacy = false)
         {
             if (r.ReadUInt32() != Magic) throw new FormatException("not a custom map file");
             var version = r.ReadUInt16();
             if (version != FormatVersion && version != AlphaVersion) throw new FormatException("unsupported custom map format");
-            var id = new Guid(Bin.Exactly(r, 16));
+            Guid id;
+            if (legacy)
+            {
+                if (version != FormatVersion || r.ReadByte() != 32)
+                    throw new FormatException("expected a legacy v1 map with a text id");
+                if (!Guid.TryParseExact(Encoding.ASCII.GetString(Bin.Exactly(r, 32)), "N", out id))
+                    throw new FormatException("bad map id");
+            }
+            else id = new Guid(Bin.Exactly(r, 16));
             if (id == Guid.Empty) throw new FormatException("bad map id");
             var h = new MapHeader
             {
                 Id = id.ToString("N"),
                 Name = ReadCleanString(r, MaxNameLength),
-                Author = ReadCleanString(r, MaxAuthorLength),
-                ModifiedTicks = r.ReadInt64(),
+                Author = ReadCleanString(r, legacy ? 64 : MaxAuthorLength),
                 Version = version,
             };
+            if (legacy)
+            {
+                ReadCleanString(r, 128); // author UID, absent in the current layout
+                r.ReadInt64(); // creation time
+            }
+            h.ModifiedTicks = r.ReadInt64();
             if (h.ModifiedTicks < 0 || h.ModifiedTicks > DateTime.MaxValue.Ticks) throw new FormatException("bad date");
             h.SizeMeters = r.ReadSingle();
             if (!Terrain.IsValidSize(h.SizeMeters)) throw new FormatException("bad map size");
@@ -556,7 +569,12 @@ namespace SWFormats
 
         /// <summary>Parses and fully validates a map.</summary>
         /// <param name="maxBytes">0 = <see cref="MaxLocalFileBytes"/>; use <see cref="MaxOnlineFileBytes"/> for downloads.</param>
-        public static SwMap Read(byte[] data, int maxBytes = 0)
+        public static SwMap Read(byte[] data, int maxBytes = 0) => ReadMap(data, maxBytes, false);
+
+        /// <summary>Imports an early v1 map with a text GUID. Saving it writes the current layout.</summary>
+        public static SwMap ReadLegacy(byte[] data, int maxBytes = 0) => ReadMap(data, maxBytes, true);
+
+        private static SwMap ReadMap(byte[] data, int maxBytes, bool legacy)
         {
             if (data == null || data.Length > (maxBytes > 0 ? maxBytes : MaxLocalFileBytes))
                 throw new FormatException("map file too large");
@@ -564,7 +582,7 @@ namespace SWFormats
             {
                 using var ms = new MemoryStream(data, false);
                 using var r = new BinaryReader(ms, Encoding.UTF8);
-                var h = ReadHeader(r);
+                var h = ReadHeader(r, legacy);
                 var map = new SwMap
                 {
                     Id = h.Id, Name = h.Name, Author = h.Author, ModifiedTicks = h.ModifiedTicks,
@@ -572,7 +590,7 @@ namespace SWFormats
                 };
                 int bodyLen = r.ReadInt32();
                 if (bodyLen <= 0 || bodyLen != ms.Length - ms.Position) throw new FormatException("bad body length");
-                map.ReadBody(Inflate(Bin.Exactly(r, bodyLen)), h.SizeMeters, h.Version);
+                map.ReadBody(Inflate(Bin.Exactly(r, bodyLen)), h.SizeMeters, h.Version, legacy);
                 if (!map.ComputeCaps().Equals(h.Caps)) throw new FormatException("header does not match the map");
                 return map;
             });
@@ -593,13 +611,13 @@ namespace SWFormats
             return output.ToArray();
         }
 
-        private void ReadBody(byte[] body, float sizeMeters, ushort version)
+        private void ReadBody(byte[] body, float sizeMeters, ushort version, bool legacy)
         {
             using var ms = new MemoryStream(body, false);
             using var r = new BinaryReader(ms, Encoding.UTF8);
 
             byte envFlags = r.ReadByte();
-            if ((envFlags & ~15) != 0) throw new FormatException("bad environment");
+            if ((envFlags & ~(legacy ? 7 : 15)) != 0) throw new FormatException("bad environment");
             Env = new MapEnvironment
             {
                 Water = (envFlags & 1) != 0,
@@ -608,11 +626,18 @@ namespace SWFormats
                 Fog = (envFlags & 8) != 0,
                 Time = r.ReadSingle(),
                 Weather = r.ReadByte(),
-                ShadowDistance = r.ReadUInt16(),
-                FogMode = (FogMode)r.ReadByte(),
-                FogColor = new Rgba32(r.ReadByte(), r.ReadByte(), r.ReadByte()),
-                FogDistance = r.ReadUInt16(),
             };
+            if (legacy)
+            {
+                if (r.ReadSingle() != sizeMeters) throw new FormatException("header does not match the map size");
+            }
+            else
+            {
+                Env.ShadowDistance = r.ReadUInt16();
+                Env.FogMode = (FogMode)r.ReadByte();
+                Env.FogColor = new Rgba32(r.ReadByte(), r.ReadByte(), r.ReadByte());
+                Env.FogDistance = r.ReadUInt16();
+            }
             if (Env.FogMode < FogMode.Linear || Env.FogMode > FogMode.ExponentialSquared ||
                 Env.FogDistance < MinFogDistance || Env.FogDistance > MaxFogDistance)
                 throw new FormatException("bad fog");
@@ -621,10 +646,10 @@ namespace SWFormats
             if (!Finite(Env.Time) || Env.Time < 0f || Env.Time > 2f || Env.Weather >= WeatherCount)
                 throw new FormatException("bad environment");
 
-            var t = new Terrain { SizeMeters = sizeMeters, HeightRes = r.ReadUInt16() };
+            var t = new Terrain { SizeMeters = sizeMeters, HeightRes = legacy ? r.ReadInt32() : r.ReadUInt16() };
             if (!Terrain.IsValidHeightRes(t.HeightRes)) throw new FormatException("bad heightmap resolution");
             t.Heights = ReadPredicted16(r, t.HeightRes);
-            t.AlphaRes = r.ReadUInt16();
+            t.AlphaRes = legacy ? r.ReadInt32() : r.ReadUInt16();
             if (!Terrain.IsValidAlphaRes(t.AlphaRes)) throw new FormatException("bad alphamap resolution");
             int layerCount = r.ReadByte();
             if (layerCount < 1 || layerCount > MaxLayers) throw new FormatException("bad layer count");
@@ -641,6 +666,13 @@ namespace SWFormats
             for (int i = 0; i < count; i++)
             {
                 var o = ReadObject(r, half, version);
+                if (legacy)
+                {
+                    // Every marker used to end in two bytes, even for unused fields.
+                    if (o.Kind == MapObjectKind.CapturePoint) r.ReadByte();
+                    else if (o.Kind == MapObjectKind.PlayerSpawn) r.ReadUInt16();
+                    if (o.Glow) throw new FormatException("bad object flags");
+                }
                 if (o.Kind == MapObjectKind.CapturePoint)
                 {
                     if (letters[o.Letter]) throw new FormatException("duplicate capture point");
@@ -649,6 +681,7 @@ namespace SWFormats
                 Objects.Add(o);
             }
 
+            if (legacy && Bin.ReadLeb128(r) != 0) throw new FormatException("unsupported embedded models");
             if (ms.Position != ms.Length) throw new FormatException("unexpected data after the map");
             if (version != VersionFor()) throw new FormatException("bad format version");
         }

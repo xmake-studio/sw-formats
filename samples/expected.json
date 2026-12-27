@@ -58,5 +58,15 @@
       1,
       0
     ]
+  },
+  "legacy-flat.swmap": {
+    "id": "00112233445566778899aabbccddeeff",
+    "name": "Flat",
+    "author": "Demo",
+    "modifiedTicks": 200,
+    "layers": [
+      2
+    ],
+    "objects": 2
   }
 }
